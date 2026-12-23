@@ -1,63 +1,3 @@
-<!DOCTYPE html>
-<html lang="pt-BR">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Teste do bot San Pietro</title>
-<style>
-:root{--ink:#1d2a26;--mut:#5d6b66;--line:#d5ddd9;--bg:#eef2f0;--card:#fff;--acc:#17604a;--acc2:#e1eee9;--err:#a3271d;--errbg:#fbeae8}
-*{box-sizing:border-box}
-body{margin:0;font:16px/1.45 system-ui,"Segoe UI",sans-serif;color:var(--ink);background:var(--bg);height:100dvh;display:flex;flex-direction:column}
-button,input{font:inherit;color:inherit}
-button{cursor:pointer}
-:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
-header{background:var(--card);border-bottom:1px solid var(--line);padding:12px 20px;display:flex;gap:12px 16px;align-items:end;flex-wrap:wrap}
-h1{font-size:18px;margin:0;align-self:center}
-.url{flex:1 1 340px;display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mut);min-width:0}
-.url input,form input{width:100%;padding:9px 12px;border:1px solid #84938d;border-radius:8px;background:#fff;color:var(--ink);font-size:16px;min-width:0}
-.b{padding:9px 16px;border-radius:8px;border:1px solid var(--acc);background:#fff;color:var(--acc);font-weight:600;white-space:nowrap}
-.p{background:var(--acc);color:#fff}
-.b:disabled{opacity:.5;cursor:default}
-main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px;padding:16px 20px;width:100%;max-width:1160px;margin:0 auto}
-.chat{background:var(--card);border:1px solid var(--line);border-radius:12px;display:flex;flex-direction:column;min-height:0;overflow:hidden}
-#log{flex:1;overflow-y:auto;padding:20px;display:flex;flex-direction:column;gap:8px}
-.m{max-width:80%;padding:10px 14px;border-radius:14px;white-space:pre-wrap;overflow-wrap:anywhere}
-.bot{align-self:flex-start;background:var(--acc2)}
-.eu{align-self:flex-end;background:var(--acc);color:#fff}
-.av{align-self:center;text-align:center;color:var(--mut);font-size:14px}
-.er{align-self:stretch;max-width:none;background:var(--errbg);color:var(--err);font-size:14px}
-.ops{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:6px}
-.ops .b{padding:7px 14px;border-radius:99px;font-weight:500}
-.m a{display:block;margin-top:10px;color:var(--acc);font-weight:600}
-form{display:flex;gap:10px;padding:12px;border-top:1px solid var(--line)}
-aside{overflow-y:auto;min-height:0;display:flex;flex-direction:column;gap:20px;padding:4px}
-h2{font-size:15px;margin:0 0 8px}
-dl{margin:0;display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 14px;font-size:14px}
-dt{color:var(--mut)}dd{margin:0;overflow-wrap:anywhere}
-pre{margin:8px 0 0;font:12.5px/1.5 ui-monospace,Consolas,monospace;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto;max-height:320px}
-summary{cursor:pointer;font-weight:600;font-size:15px}
-@media(max-width:800px){body{height:auto;min-height:100dvh}main{grid-template-columns:minmax(0,1fr);padding:12px}.chat{height:70dvh}header{padding:12px}}
-</style>
-</head>
-<body>
-<header>
-  <h1>Teste do bot San Pietro</h1>
-  <label class="url">URL do webhook (Production URL do n8n)<input id="url" type="url" spellcheck="false" value="https://blusales.app.n8n.cloud/webhook/teste-sanpietro-1560c5c5daee98b6"></label>
-  <button class="b" id="nova" type="button">Nova conversa</button>
-</header>
-<main>
-  <section class="chat" aria-label="Conversa">
-    <div id="log" role="log" aria-live="polite"></div>
-    <form id="f"><input id="txt" aria-label="Mensagem" placeholder="Escreva como se fosse o lead" autocomplete="off" maxlength="1000"><button class="b p" id="env">Enviar</button></form>
-  </section>
-  <aside>
-    <section><h2>Conexão</h2><dl id="con"></dl></section>
-    <section><h2>Estado do lead</h2><dl id="est"></dl></section>
-    <section id="plan" hidden><h2>Linha que iria para a planilha</h2><dl id="lin"></dl></section>
-    <details><summary>Última resposta do n8n</summary><pre id="raw">Nenhuma ainda</pre></details>
-  </aside>
-</main>
-<script>
 const $=id=>document.getElementById(id);
 let sessao,pend=0,rodada=0,esp=null;
 try{const u=localStorage.getItem('n8n_url');if(u)$('url').value=u}catch{}
@@ -113,6 +53,3 @@ function mostra(m){
 $('f').addEventListener('submit',e=>{e.preventDefault();const t=$('txt').value.trim();if(!t)return;$('txt').value='';enviar(t)});
 $('nova').addEventListener('click',nova);
 nova();
-</script>
-</body>
-</html>

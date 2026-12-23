@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Teste do bot San Pietro</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>Teste do bot San Pietro</h1>
+  <label class="url">URL do webhook (Production URL do n8n)<input id="url" type="url" spellcheck="false" value="https://blusales.app.n8n.cloud/webhook/teste-sanpietro-1560c5c5daee98b6"></label>
+  <button class="b" id="nova" type="button">Nova conversa</button>
+</header>
+<main>
+  <section class="chat" aria-label="Conversa">
+    <div id="log" role="log" aria-live="polite"></div>
+    <form id="f"><input id="txt" aria-label="Mensagem" placeholder="Escreva como se fosse o lead" autocomplete="off" maxlength="1000"><button class="b p" id="env">Enviar</button></form>
+  </section>
+  <aside>
+    <section><h2>Conexão</h2><dl id="con"></dl></section>
+    <section><h2>Estado do lead</h2><dl id="est"></dl></section>
+    <section id="plan" hidden><h2>Linha que iria para a planilha</h2><dl id="lin"></dl></section>
+    <details><summary>Última resposta do n8n</summary><pre id="raw">Nenhuma ainda</pre></details>
+  </aside>
+</main>
+<script src="/script.js"></script>
+</body>
+</html>
