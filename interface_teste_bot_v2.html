@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Teste do bot San Pietro</title>
+<style>
+:root{--ink:#1d2a26;--mut:#5d6b66;--line:#d5ddd9;--bg:#eef2f0;--card:#fff;--acc:#17604a;--acc2:#e1eee9;--err:#a3271d;--errbg:#fbeae8}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.45 system-ui,"Segoe UI",sans-serif;color:var(--ink);background:var(--bg);height:100dvh;display:flex;flex-direction:column}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+header{background:var(--card);border-bottom:1px solid var(--line);padding:12px 20px;display:flex;gap:12px 16px;align-items:end;flex-wrap:wrap}
+h1{font-size:18px;margin:0;align-self:center}
+.url{flex:1 1 340px;display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mut);min-width:0}
+.url input,form input{width:100%;padding:9px 12px;border:1px solid #84938d;border-radius:8px;background:#fff;color:var(--ink);font-size:16px;min-width:0}
+.b{padding:9px 16px;border-radius:8px;border:1px solid var(--acc);background:#fff;color:var(--acc);font-weight:600;white-space:nowrap}
+.p{background:var(--acc);color:#fff}
+.b:disabled{opacity:.5;cursor:default}
+main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px;padding:16px 20px;width:100%;max-width:1160px;margin:0 auto}
+.chat{background:var(--card);border:1px solid var(--line);border-radius:12px;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+#log{flex:1;overflow-y:auto;padding:20px;display:flex;flex-direction:column;gap:8px}
+.m{max-width:80%;padding:10px 14px;border-radius:14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.bot{align-self:flex-start;background:var(--acc2)}
+.eu{align-self:flex-end;background:var(--acc);color:#fff}
+.av{align-self:center;text-align:center;color:var(--mut);font-size:14px}
+.er{align-self:stretch;max-width:none;background:var(--errbg);color:var(--err);font-size:14px}
+.ops{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:6px}
+.ops .b{padding:7px 14px;border-radius:99px;font-weight:500}
+.m a{display:block;margin-top:10px;color:var(--acc);font-weight:600}
+form{display:flex;gap:10px;padding:12px;border-top:1px solid var(--line)}
+aside{overflow-y:auto;min-height:0;display:flex;flex-direction:column;gap:20px;padding:4px}
+h2{font-size:15px;margin:0 0 8px}
+dl{margin:0;display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 14px;font-size:14px}
+dt{color:var(--mut)}dd{margin:0;overflow-wrap:anywhere}
+pre{margin:8px 0 0;font:12.5px/1.5 ui-monospace,Consolas,monospace;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;overflow:auto;max-height:320px}
+summary{cursor:pointer;font-weight:600;font-size:15px}
+@media(max-width:800px){body{height:auto;min-height:100dvh}main{grid-template-columns:minmax(0,1fr);padding:12px}.chat{height:70dvh}header{padding:12px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Teste do bot San Pietro</h1>
+  <label class="url">URL do webhook (Production URL do n8n)<input id="url" type="url" spellcheck="false" value="https://blusales.app.n8n.cloud/webhook/teste-sanpietro-1560c5c5daee98b6"></label>
+  <button class="b" id="nova" type="button">Nova conversa</button>
+</header>
+<main>
+  <section class="chat" aria-label="Conversa">
+    <div id="log" role="log" aria-live="polite"></div>
+    <form id="f"><input id="txt" aria-label="Mensagem" placeholder="Escreva como se fosse o lead" autocomplete="off" maxlength="1000"><button class="b p" id="env">Enviar</button></form>
+  </section>
+  <aside>
+    <section><h2>Conexão</h2><dl id="con"></dl></section>
+    <section><h2>Estado do lead</h2><dl id="est"></dl></section>
+    <section id="plan" hidden><h2>Linha que iria para a planilha</h2><dl id="lin"></dl></section>
+    <details><summary>Última resposta do n8n</summary><pre id="raw">Nenhuma ainda</pre></details>
+  </aside>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let sessao,pend=0,rodada=0,esp=null;
+try{const u=localStorage.getItem('n8n_url');if(u)$('url').value=u}catch{}
+$('url').addEventListener('change',()=>{try{localStorage.setItem('n8n_url',$('url').value.trim())}catch{}});
+function el(tag,cls,txt){const e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e}
+function põe(e){$('log').append(e);$('log').scrollTop=$('log').scrollHeight;return e}
+function lista(id,o){const d=$(id);d.replaceChildren();for(const[k,v]of Object.entries(o)){if(v===''||v==null)continue;d.append(el('dt','',k),el('dd','',String(v)))}}
+function aguarda(v){pend=Math.max(0,pend+v);if(esp)esp.remove();esp=pend?põe(el('div','av','Aguardando o bot...')):null}
+function nova(){
+  rodada++;sessao=Array.from(crypto.getRandomValues(new Uint8Array(10)),b=>b.toString(16).padStart(2,'0')).join('');
+  $('log').replaceChildren();põe(el('div','av','Mande "oi" para começar.'));
+  lista('con',{Status:'Aguardando a primeira mensagem'});lista('est',{Etapa:'Não iniciado'});$('plan').hidden=true;$('raw').textContent='Nenhuma ainda';pend=0;esp=null;$('txt').focus();
+}
+function erroHttp(s,corpo){
+  if(s===404)return 'O n8n não encontrou este webhook (404). Confira se o workflow está publicado e se a URL é a Production URL.';
+  if(s===401||s===403)return 'O n8n recusou o acesso ('+s+'). Veja se o nó Webhook está com autenticação ligada.';
+  return 'O fluxo deu erro no n8n ('+s+'). Abra Executions e veja o nó em vermelho.'+(corpo?'\nResposta: '+corpo.slice(0,200):'');
+}
+async function enviar(texto,payload){
+  if(!texto)return;
+  let url;try{url=new URL($('url').value.trim());if(!/^https?:$/.test(url.protocol))throw 0}catch{põe(el('div','m er','Cole uma URL de webhook válida no topo da página.'));$('url').focus();return}
+  document.querySelectorAll('.ops').forEach(o=>o.remove());
+  põe(el('div','m eu',texto));aguarda(1);
+  const minha=rodada,t0=performance.now();
+  let status='';
+  try{
+    // formulário simples: evita a checagem CORS prévia do navegador
+    const r=await fetch(url,{method:'POST',body:new URLSearchParams({sessionId:sessao,texto,payload:payload||''}),signal:AbortSignal.timeout(90000)});
+    const corpo=await r.text();if(minha!==rodada)return;
+    status=r.status;let d=null;try{d=JSON.parse(corpo)}catch{}
+    $('raw').textContent=d?JSON.stringify(d,null,2):(corpo||'(vazia)');
+    if(!r.ok)throw Error(erroHttp(r.status,d?d.message:corpo));
+    if(Array.isArray(d))d=d[0];
+    if(!d||!Array.isArray(d.mensagens))throw Error('O webhook respondeu, mas não no formato esperado. Confira se a URL é a do workflow "TESTE por interface web".');
+    if(d.agrupada)return;
+    if(d.silencio)põe(el('div','av','O bot ficaria em silêncio: '+d.motivo+'. Clique em "Nova conversa" para recomeçar.'));
+    for(const m of d.mensagens)mostra(m);
+    if(d.estado){const e=d.estado;lista('est',{Status:e.status,Fluxo:e.fluxo,Etapa:e.etapa,Tentativas:e.tentativas,...e.respostas})}
+    if(d.linhaPlanilha){lista('lin',d.linhaPlanilha);$('plan').hidden=false}
+    lista('con',{Status:'Conectado',HTTP:status,Tempo:((performance.now()-t0)/1000).toFixed(1).replace('.',',')+' s','Mensagens juntas':d.quantidade,'Texto lido':d.textoLido});
+  }catch(e){
+    if(minha!==rodada)return;
+    const msg=e.name==='TimeoutError'?'O n8n não respondeu em 90 segundos. Veja a execução em Executions.':e instanceof TypeError?'Não consegui acessar o webhook. Confira a URL, a internet e se o workflow está publicado.':e.message;
+    põe(el('div','m er',msg));lista('con',{Status:'Falhou',HTTP:status});
+  }finally{if(minha===rodada){aguarda(-1);$('txt').focus()}}
+}
+function mostra(m){
+  const p=m.attachment&&m.attachment.payload,b=el('div','m bot',m.text||(p&&p.text)||'');
+  for(const x of (p&&p.buttons)||[]){if(!/^https:\/\//.test(x.url))continue;const a=el('a','',x.title);a.href=x.url;a.target='_blank';a.rel='noopener noreferrer';b.append(a)}
+  põe(b);
+  if(m.quick_replies){const o=el('div','ops');for(const q of m.quick_replies){const k=el('button','b',q.title);k.type='button';k.onclick=()=>enviar(q.title,q.payload);o.append(k)}põe(o)}
+}
+$('f').addEventListener('submit',e=>{e.preventDefault();const t=$('txt').value.trim();if(!t)return;$('txt').value='';enviar(t)});
+$('nova').addEventListener('click',nova);
+nova();
+</script>
+</body>
+</html>

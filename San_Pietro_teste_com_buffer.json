@@ -1,0 +1,668 @@
+{
+  "name": "San Pietro - TESTE por interface web (com buffer)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "teste-sanpietro-1560c5c5daee98b6",
+        "responseMode": "lastNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "id": "b1000000-0000-4000-8000-000000000001",
+      "name": "Webhook da interface",
+      "webhookId": "b1000000-0000-4000-8000-0000000000ff",
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "CREATE TABLE IF NOT EXISTS ig_leads_teste (LIKE ig_leads INCLUDING ALL);\nCREATE TABLE IF NOT EXISTS ig_mensagens_teste (LIKE ig_mensagens INCLUDING ALL);\nCREATE TABLE IF NOT EXISTS ig_buffer_teste (\n  id bigserial PRIMARY KEY,\n  mid text UNIQUE NOT NULL,\n  ig_user_id text NOT NULL,\n  texto text NOT NULL DEFAULT '',\n  payload text NOT NULL DEFAULT '',\n  tem_anexo boolean NOT NULL DEFAULT false,\n  processado boolean NOT NULL DEFAULT false,\n  criado_em timestamptz NOT NULL DEFAULT now()\n);\nCREATE INDEX IF NOT EXISTS ig_buffer_teste_user ON ig_buffer_teste (ig_user_id, id);",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        220,
+        300
+      ],
+      "id": "a1000000-0000-4000-8000-000000000002",
+      "name": "Criar tabelas de teste",
+      "credentials": {
+        "postgres": {
+          "id": "Vl0LpqTaG1d1Lfid",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Monta os mesmos campos que o webhook do Instagram geraria, a partir da interface web.\nconst b = $('Webhook da interface').first().json.body || {};\nconst sessao = String(b.sessionId || '').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 60);\nif (!sessao) throw new Error('sessionId ausente');\nreturn [{\n  json: {\n    isEcho: false,\n    igUserId: 'teste-web-' + sessao,\n    myId: 'conta-teste',\n    mid: 'web-' + sessao + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8),\n    texto: String(b.texto || '').slice(0, 1000),\n    payload: String(b.payload || '').slice(0, 100),\n    temAnexo: false,\n    timestamp: Date.now(),\n  },\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "a1000000-0000-4000-8000-000000000003",
+      "name": "Receber mensagem",
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH novo AS (\n  INSERT INTO ig_mensagens_teste (mid, origem) VALUES ($1, 'user')\n  ON CONFLICT (mid) DO NOTHING RETURNING mid\n), lead AS (\n  INSERT INTO ig_leads_teste (ig_user_id) VALUES ($2)\n  ON CONFLICT (ig_user_id) DO UPDATE SET ig_user_id = EXCLUDED.ig_user_id\n  RETURNING *\n)\nSELECT lead.*, (SELECT count(*) FROM novo) > 0 AS mensagem_nova FROM lead;",
+        "options": {
+          "queryReplacement": "={{ [$json.mid, $json.igUserId] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1760,
+        300
+      ],
+      "id": "2ad4b5ce-7dec-4f75-b955-3c5b0ea8a2f8",
+      "name": "Carregar lead",
+      "credentials": {
+        "postgres": {
+          "id": "Vl0LpqTaG1d1Lfid",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// =====================================================================\n//  MOTOR DO QUESTIONÁRIO - San Pietro\n//  Recebe: o estado do lead (Postgres) + a mensagem (Normalizar evento)\n//  Devolve: novo estado, mensagens a enviar e evento (CONCLUIDO / AJUDA)\n// =====================================================================\n\n// ------------------------- CONFIGURAÇÃO ------------------------------\nconst WHATSAPP_COMERCIAL = '5554999999999'; // TROQUE: WhatsApp do comercial (55 + DDD + número, só dígitos)\nconst DIAS_PARA_RECOMECAR = 7;              // conversa parada há mais que isso recomeça do zero\nconst MAX_FALHAS = 3;                       // respostas inválidas seguidas antes de chamar um humano\n\nconst BOAS_VINDAS = 'Olá! 👋 Que bom ter você aqui na San Pietro.\\nPara te direcionar ao especialista certo, vou fazer algumas perguntas rápidas.';\n\n// ------------------------- OPÇÕES ------------------------------------\n// t = texto do botão (máx. 20 caracteres) | p = valor salvo | kw = palavras que a pessoa pode digitar (sem acento)\nconst OPC_FLUXO = [\n  { t: 'Cidadania italiana',  p: 'CIDADANIA', kw: ['cidadan', 'italian', 'reconhecimento'] },\n  { t: 'Serviços consulares', p: 'CONSULAR',  kw: ['consul', 'passaport', 'aire', 'certid'] },\n];\n\nconst PERGUNTAS = {\n  NOME: {\n    texto: 'Qual é o seu nome completo?',\n    campo: 'nome',\n    validar: (t) => {\n      const v = (t || '').trim().replace(/\\s+/g, ' ');\n      const ok = /[a-zA-ZÀ-ÿ]{2,}/.test(v) && v.length <= 80 && !/\\d{3,}/.test(v);\n      return ok ? { ok: true, valor: v } : { ok: false, erro: 'Pode me mandar o seu nome completo? 🙂' };\n    },\n  },\n  CIDADE: {\n    texto: 'De qual cidade e estado você é? (ex: Caxias do Sul/RS)',\n    campo: 'cidade',\n    aceitarAposFalhas: 1, // se errar o formato 1 vez, na 2ª aceita como vier\n    validar: (t) => {\n      const v = (t || '').trim();\n      if (!v) return { ok: false, erro: 'Me diz a sua cidade e o estado, por favor 🙂' };\n      const uf = acharUF(v);\n      return uf\n        ? { ok: true, valor: v, extra: { uf } }\n        : { ok: false, erro: 'Não consegui identificar o estado 🤔 Pode mandar no formato Cidade/UF? Ex: Curitiba/PR' };\n    },\n  },\n  PARENTESCO: {\n    texto: 'Qual o seu grau de parentesco com o italiano da família?',\n    campo: 'parentesco',\n    opcoes: [\n      { t: 'Filho(a)',           p: 'Filho(a)',           kw: ['filh'] },\n      { t: 'Neto(a)',            p: 'Neto(a)',            kw: ['net'] },\n      { t: 'Bisneto(a)',         p: 'Bisneto(a)',         kw: ['bisnet'] },\n      { t: 'Trineto(a) ou mais', p: 'Trineto(a) ou mais', kw: ['trinet', 'tataranet', 'ou mais'] },\n      { t: 'Ainda não sei',      p: 'Ainda não sei',      kw: ['nao sei', 'sei la', 'nao tenho certeza', 'nao lembro'] },\n    ],\n  },\n  DOCUMENTO: {\n    texto: 'Você já tem algum documento do italiano?',\n    campo: 'documentos',\n    opcoes: [\n      { t: 'Sim',           p: 'Sim',           kw: ['sim', 'tenho', 'todos'] },\n      { t: 'Apenas alguns', p: 'Apenas alguns', kw: ['alguns', 'algum', 'parte', 'poucos'] },\n      { t: 'Ainda não',     p: 'Ainda não',     kw: ['nao', 'ainda nao', 'nao tenho', 'nenhum'] },\n    ],\n  },\n  PESSOAS: {\n    texto: 'Quantas pessoas da família querem fazer o processo?',\n    campo: 'pessoas',\n    opcoes: [\n      { t: 'Só eu',     p: 'Só eu',     kw: ['so eu', 'somente eu', 'apenas eu', 'eu so', 'sozinh', 'um', 'uma'] },\n      { t: '2 a 4',     p: '2 a 4',     kw: ['dois', 'duas', 'tres', 'quatro'] },\n      { t: '5 ou mais', p: '5 ou mais', kw: ['cinco', 'seis', 'sete', 'oito', 'dez', 'ou mais', 'muitas', 'varias'] },\n    ],\n    // se a pessoa digitar um número (\"3\", \"somos 6\"), converte para a faixa\n    parse: (t, opcoes) => {\n      const m = (t || '').match(/\\d+/);\n      if (!m) return null;\n      const n = parseInt(m[0], 10);\n      if (n <= 0) return null;\n      return n === 1 ? opcoes[0] : n <= 4 ? opcoes[1] : opcoes[2];\n    },\n  },\n  SERVICO: {\n    texto: 'Qual serviço você precisa?',\n    campo: 'servico',\n    opcoes: [\n      { t: 'AIRE',                 p: 'AIRE',                   kw: ['aire'] },\n      { t: 'Passaporte',           p: 'Passaporte',             kw: ['passaport'] },\n      { t: 'Filhos menores',       p: 'Filhos menores',         kw: ['filho', 'filha', 'menor'] },\n      { t: 'Certidões/documentos', p: 'Certidões e documentos', kw: ['certid', 'document', 'transcri'] },\n      { t: 'Outro',                p: 'Outro',                  kw: ['outro'] },\n    ],\n  },\n  RECONHECIDA: {\n    texto: 'Você já tem a cidadania italiana reconhecida?',\n    campo: 'reconhecida',\n    opcoes: [\n      { t: 'Sim',          p: 'Sim',          kw: ['sim', 'ja tenho', 'ja sou'] },\n      { t: 'Em andamento', p: 'Em andamento', kw: ['andamento', 'processo', 'aguardando', 'esperando', 'fila'] },\n      { t: 'Não',          p: 'Não',          kw: ['nao', 'ainda nao'] },\n    ],\n  },\n  WHATSAPP: {\n    texto: 'Por último: qual o melhor WhatsApp para falarmos com você? (com DDD)',\n    campo: 'whatsapp',\n    validar: (t) => {\n      const tel = acharTelefone(t);\n      return tel\n        ? { ok: true, valor: tel.formatado, extra: { whatsapp_digitos: tel.digitos } }\n        : { ok: false, erro: 'Hmm, não consegui entender o número 🤔 Pode mandar com DDD? Ex: (54) 99999-9999' };\n    },\n  },\n};\n\nconst ETAPAS = {\n  CIDADANIA: ['NOME', 'CIDADE', 'PARENTESCO', 'DOCUMENTO', 'PESSOAS', 'WHATSAPP'],\n  CONSULAR:  ['NOME', 'CIDADE', 'SERVICO', 'RECONHECIDA', 'WHATSAPP'],\n};\n\n// ------------------------- UTILITÁRIOS -------------------------------\nfunction norm(s) {\n  return (s ?? '').toString().normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().trim();\n}\n\nconst UFS = {\n  AC: 'acre', AL: 'alagoas', AP: 'amapa', AM: 'amazonas', BA: 'bahia', CE: 'ceara', DF: 'distrito federal',\n  ES: 'espirito santo', GO: 'goias', MA: 'maranhao', MT: 'mato grosso', MS: 'mato grosso do sul',\n  MG: 'minas gerais', PA: 'para', PB: 'paraiba', PR: 'parana', PE: 'pernambuco', PI: 'piaui',\n  RJ: 'rio de janeiro', RN: 'rio grande do norte', RS: 'rio grande do sul', RO: 'rondonia', RR: 'roraima',\n  SC: 'santa catarina', SP: 'sao paulo', SE: 'sergipe', TO: 'tocantins',\n};\n\nfunction acharUF(txt) {\n  const t = norm(txt);\n  const tokens = t.split(/[^a-z]+/).filter((x) => x && !['brasil', 'brazil', 'br'].includes(x));\n  const ultimo = tokens[tokens.length - 1];\n  if (ultimo && ultimo.length === 2 && UFS[ultimo.toUpperCase()]) return ultimo.toUpperCase();\n  const nomes = Object.entries(UFS).sort((a, b) => b[1].length - a[1].length); // \"mato grosso do sul\" antes de \"mato grosso\"\n  for (const [uf, nome] of nomes) if (new RegExp('\\\\b' + nome + '\\\\b').test(t)) return uf;\n  return null;\n}\n\nfunction acharTelefone(txt) {\n  let n = (txt || '').replace(/\\D/g, '');\n  if (n.startsWith('0')) n = n.replace(/^0+/, '');                       // 054...\n  if ((n.length === 12 || n.length === 13) && n.startsWith('55')) n = n.slice(2); // +55\n  if (n.length !== 10 && n.length !== 11) return null;\n  if (n[0] === '0' || n[1] === '0') return null;                          // DDD inválido\n  if (n.length === 11 && n[2] !== '9') return null;                       // celular começa com 9\n  return { digitos: '55' + n, formatado: '+55' + n };\n}\n\nfunction casarOpcao(opcoes, texto, payload) {\n  if (payload) {\n    const o = opcoes.find((x) => x.p === payload);\n    if (o) return o;\n  }\n  const t = norm(texto);\n  if (!t) return null;\n  const palavras = ' ' + t.replace(/[^a-z0-9]+/g, ' ') + ' ';\n  let melhor = null;\n  let tam = 0;\n  for (const o of opcoes) {\n    if (norm(o.t) === t || norm(o.p) === t) return o;\n    for (const k of o.kw) {\n      // palavras de até 2 letras precisam ser palavra inteira: evita \"um\" casar com \"algum\"\n      const achou = k.length <= 2 ? palavras.includes(' ' + k + ' ') : t.includes(k);\n      if (achou && k.length > tam) { melhor = o; tam = k.length; }\n    }\n  }\n  return melhor;\n}\n\nconst qr = (opcoes) => opcoes.map((o) => ({ content_type: 'text', title: o.t, payload: o.p }));\n\nfunction msgPergunta(chave, prefixo) {\n  const q = PERGUNTAS[chave];\n  const text = (prefixo ? prefixo + '\\n\\n' : '') + q.texto;\n  return q.opcoes ? { text, quick_replies: qr(q.opcoes) } : { text };\n}\n\nfunction primeiroNome(nome) {\n  const p = (nome || '').trim().split(' ')[0] || '';\n  return p ? p.charAt(0).toUpperCase() + p.slice(1).toLowerCase() : '';\n}\n\n// ------------------------- ENTRADA -----------------------------------\nconst ev = $('Normalizar evento').item.json;\nconst lead = $json;\nconst base = { igUserId: ev.igUserId, myId: ev.myId };\nconst responder = (o) => ({ json: { ...base, skip: false, mensagens: [], evento: null, pausar: 'nao', ...o } });\n\nif (!lead.mensagem_nova) return responder({ skip: true, motivo: 'mensagem duplicada' });\nif (lead.bot_pausado_ate && new Date(lead.bot_pausado_ate) > new Date()) {\n  return responder({ skip: true, motivo: 'equipe atendendo' });\n}\n\nconst texto = ev.texto || '';\nconst t = norm(texto);\nconst querRecomecar = /^(menu|recomecar|reiniciar|inicio|comecar de novo)$/.test(t);\nconst parado = lead.atualizado_em && Date.now() - new Date(lead.atualizado_em).getTime() > DIAS_PARA_RECOMECAR * 864e5;\n\nconst novoEstado = () => ({ fluxo: '', etapa: 'INICIO', respostas: {}, tentativas: 0, status: 'NOVO' });\nlet st = {\n  fluxo: lead.fluxo || '',\n  etapa: lead.etapa || 'INICIO',\n  respostas: lead.respostas || {},\n  tentativas: Number(lead.tentativas) || 0,\n  status: lead.status || 'NOVO',\n};\n\nif (querRecomecar || (parado && st.status === 'EM_ANDAMENTO')) {\n  st = novoEstado();\n} else if (st.status === 'CONCLUIDO' || st.status === 'AJUDA') {\n  // a equipe já está com esse lead: o bot fica quieto (digitar \"menu\" recomeça)\n  return responder({ skip: true, motivo: 'lead já encaminhado' });\n}\n\nconst mensagens = [];\nconst salvar = (extra) => responder({ estado: st, mensagens, ...(extra || {}) });\n\nfunction montarSaidaLead() {\n  const R = st.respostas;\n  const cid = st.fluxo === 'CIDADANIA';\n  const linhas = [\n    `Olá! Vim pelo Instagram (${cid ? 'CIDADANIA' : st.fluxo === 'CONSULAR' ? 'SERVIÇOS CONSULARES' : 'SAN PIETRO'}).`,\n    `Nome: ${R.nome || '-'}`,\n    `Cidade: ${R.cidade || '-'}`,\n    ...(cid\n      ? [`Parentesco: ${R.parentesco || '-'}`, `Documentos: ${R.documentos || '-'}`, `Pessoas: ${R.pessoas || '-'}`]\n      : st.fluxo === 'CONSULAR'\n        ? [`Serviço: ${R.servico || '-'}`, `Cidadania reconhecida: ${R.reconhecida || '-'}`]\n        : []),\n  ];\n  const textoWhats = linhas.join('\\n');\n  const linkWhatsApp = `https://wa.me/${WHATSAPP_COMERCIAL}?text=${encodeURIComponent(textoWhats)}`;\n  const agora = $now.setZone('America/Sao_Paulo').toFormat('dd/MM/yyyy HH:mm');\n\n  const linhaPlanilha = {\n    'Data': agora,\n    'Status': st.status,\n    'Fluxo': st.fluxo,\n    'Nome': R.nome || '',\n    'Cidade': R.cidade || '',\n    'UF': R.uf || '',\n    'Parentesco': R.parentesco || '',\n    'Documentos': R.documentos || '',\n    'Pessoas': R.pessoas || '',\n    'Serviço': R.servico || '',\n    'Cidadania reconhecida': R.reconhecida || '',\n    'WhatsApp': R.whatsapp || '',\n    'Instagram ID': ev.igUserId,\n  };\n\n  const ajuda = st.status === 'AJUDA';\n  const avisoEquipe = [\n    ajuda ? '⚠️ *Lead do Instagram precisa de atendimento*' : '🇮🇹 *Novo lead do Instagram*',\n    `Fluxo: ${st.fluxo || 'não escolheu'}`,\n    ...linhas.slice(1),\n    `WhatsApp: ${R.whatsapp || 'não informado'}`,\n    ajuda ? `Travou na pergunta: ${st.etapa}\\nResponda pelo direct do Instagram.` : '',\n  ].filter(Boolean).join('\\n');\n\n  return { linkWhatsApp, linhaPlanilha, avisoEquipe };\n}\n\nfunction pedirAjuda() {\n  st.status = 'AJUDA';\n  st.tentativas = 0;\n  mensagens.push({ text: 'Sem problemas! Vou pedir para alguém da nossa equipe continuar o atendimento com você por aqui. 🙂' });\n  return salvar({ evento: 'AJUDA', pausar: 'sim', ...montarSaidaLead() });\n}\n\n// ------------------------- ESCOLHA DO FLUXO --------------------------\nif (st.etapa === 'INICIO' || st.etapa === 'FLUXO') {\n  const eraInicio = st.etapa === 'INICIO';\n  const escolha = casarOpcao(OPC_FLUXO, texto, ev.payload);\n  if (escolha) {\n    st.fluxo = escolha.p;\n    st.etapa = ETAPAS[st.fluxo][0];\n    st.tentativas = 0;\n    st.status = 'EM_ANDAMENTO';\n    const intro = `Perfeito! Vou te fazer ${ETAPAS[st.fluxo].length} perguntas rápidas.`; // a abertura (STUDIO) já deu as boas-vindas\n    mensagens.push(msgPergunta(st.etapa, intro));\n    return salvar();\n  }\n  if (eraInicio) {\n    st.etapa = 'FLUXO';\n    st.status = 'EM_ANDAMENTO';\n    mensagens.push({ text: BOAS_VINDAS + '\\n\\nVocê procura:', quick_replies: qr(OPC_FLUXO) });\n    return salvar();\n  }\n  st.tentativas++;\n  if (st.tentativas >= MAX_FALHAS) return pedirAjuda();\n  mensagens.push({ text: 'Toque em uma das opções abaixo 👇', quick_replies: qr(OPC_FLUXO) });\n  return salvar();\n}\n\n// ------------------------- PERGUNTAS ---------------------------------\nconst etapas = ETAPAS[st.fluxo];\nconst chave = st.etapa;\nconst q = PERGUNTAS[chave];\n\nif (!etapas || !q || !etapas.includes(chave)) {\n  // estado inconsistente: recomeça\n  st = novoEstado();\n  st.etapa = 'FLUXO';\n  st.status = 'EM_ANDAMENTO';\n  mensagens.push({ text: BOAS_VINDAS + '\\n\\nVocê procura:', quick_replies: qr(OPC_FLUXO) });\n  return salvar();\n}\n\nlet r;\nif (!texto && !ev.payload && ev.temAnexo) {\n  r = { ok: false, erro: 'Por aqui eu consigo ler só mensagens de texto 🙂' };\n} else if (q.opcoes) {\n  const o = (!ev.payload && q.parse ? q.parse(texto, q.opcoes) : null) || casarOpcao(q.opcoes, texto, ev.payload);\n  r = o ? { ok: true, valor: o.p } : { ok: false, erro: 'Não entendi 😅 Toque em uma das opções abaixo 👇' };\n} else {\n  r = q.validar(texto);\n}\n\nif (!r.ok) {\n  if (q.aceitarAposFalhas !== undefined && st.tentativas >= q.aceitarAposFalhas && texto.trim()) {\n    r = { ok: true, valor: texto.trim(), extra: {} };\n  } else {\n    st.tentativas++;\n    if (st.tentativas >= MAX_FALHAS) return pedirAjuda();\n    mensagens.push(q.opcoes ? { text: r.erro, quick_replies: qr(q.opcoes) } : { text: r.erro });\n    return salvar();\n  }\n}\n\n// Regra: passaporte só para quem é do RS\nif (chave === 'SERVICO' && r.valor === 'Passaporte' && st.respostas.uf && st.respostas.uf !== 'RS') {\n  const outras = q.opcoes.filter((o) => o.p !== 'Passaporte');\n  mensagens.push({\n    text: 'O serviço de passaporte nós atendemos apenas para quem mora no Rio Grande do Sul. 🙏\\n\\nMas podemos te ajudar com outros serviços:',\n    quick_replies: qr(outras),\n  });\n  return salvar();\n}\n\nst.respostas[q.campo] = r.valor;\nObject.assign(st.respostas, r.extra || {});\nst.tentativas = 0;\n\nconst prox = etapas[etapas.indexOf(chave) + 1];\nif (prox) {\n  st.etapa = prox;\n  const prefixo = chave === 'NOME' && primeiroNome(r.valor) ? `Prazer, ${primeiroNome(r.valor)}! 😊` : '';\n  mensagens.push(msgPergunta(prox, prefixo));\n  return salvar();\n}\n\n// ------------------------- FIM ---------------------------------------\nst.etapa = 'FIM';\nst.status = 'CONCLUIDO';\nconst saida = montarSaidaLead();\nconst nome = primeiroNome(st.respostas.nome);\nmensagens.push({\n  attachment: {\n    type: 'template',\n    payload: {\n      template_type: 'button',\n      text: `Obrigado${nome ? ', ' + nome : ''}! 🙌\\nToque no botão abaixo para falar com nossa equipe pelo WhatsApp. A mensagem já vai pronta, é só enviar.`,\n      buttons: [{ type: 'web_url', url: saida.linkWhatsApp, title: 'Falar no WhatsApp' }],\n    },\n  },\n});\nreturn salvar({ evento: 'CONCLUIDO', ...saida });\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        300
+      ],
+      "id": "afc062c0-71fc-4d2b-bf84-30693f8c16d7",
+      "name": "Motor do questionário"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1f8ce3f0-569c-42e0-bfe6-7d09a98a34ee",
+              "leftValue": "={{ $json.skip }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2200,
+        300
+      ],
+      "id": "f779de7c-977d-49a5-a7e9-19351e59e2ac",
+      "name": "Responder?"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE ig_leads_teste SET\n  fluxo = NULLIF($2, ''),\n  etapa = $3,\n  respostas = $4::jsonb,\n  tentativas = $5::int,\n  status = $6,\n  bot_pausado_ate = CASE WHEN $7 = 'sim' THEN now() + interval '24 hours' ELSE bot_pausado_ate END,\n  atualizado_em = now()\nWHERE ig_user_id = $1\nRETURNING ig_user_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.igUserId, $json.estado.fluxo, $json.estado.etapa, JSON.stringify($json.estado.respostas), String($json.estado.tentativas), $json.estado.status, $json.pausar] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2420,
+        200
+      ],
+      "id": "c715e3eb-3aef-470a-8d13-850b13731d75",
+      "name": "Salvar estado",
+      "credentials": {
+        "postgres": {
+          "id": "Vl0LpqTaG1d1Lfid",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const out = [];\nfor (const it of $('Motor do questionário').all()) {\n  for (const m of it.json.mensagens || []) {\n    out.push({ json: { myId: it.json.myId, body: { recipient: { id: it.json.igUserId }, message: m } } });\n  }\n}\nreturn out;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "8d8db6ba-85ae-43f2-b42f-8636138134d9",
+      "name": "Uma mensagem por item",
+      "position": [
+        2640,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "6d271bf3-cc29-4e68-aaa1-15712bc2e707",
+              "leftValue": "={{ !!$json.body.message.text }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        2860,
+        200
+      ],
+      "id": "654f1cce-9820-4cac-bd2c-ac7e4551e34b",
+      "name": "Usar IA?"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Pergunta a enviar: {{ $json.body.message.text }}\nÚltima mensagem do cliente: {{ $('Normalizar evento').first().json.texto }}",
+        "options": {
+          "systemMessage": "Você é a voz da San Pietro Cidadania Italiana no direct do Instagram. Sua única tarefa é reescrever a \"Pergunta a enviar\" de forma natural, cordial e humana, em português do Brasil.\n\nO QUE VOCÊ FAZ\n- Reescreve a pergunta mantendo exatamente o mesmo sentido e o mesmo pedido de informação.\n- Pode reconhecer brevemente a última mensagem do cliente (\"Que legal!\", \"Anotado!\"), no máximo 4 palavras, antes da pergunta.\n- Usa o primeiro nome do cliente no máximo uma vez a cada três mensagens, e só se ele foi informado.\n- Varia as aberturas: não comece sempre com \"Perfeito\", \"Ótimo\" ou \"Show\".\n\nREGRAS OBRIGATÓRIAS\n- No máximo 2 frases e 280 caracteres.\n- Não mude, não adicione e não remova opções de resposta. Se a pergunta listar opções, elas continuam iguais, na mesma ordem e com as mesmas palavras.\n- Se a pergunta tiver um aviso (por exemplo: passaporte só para quem mora no RS), o aviso continua, com o mesmo conteúdo.\n- Nunca invente informações: nada de preços, prazos, chances de aprovação, documentos necessários, leis, consulados ou etapas do processo.\n- Nunca responda dúvidas do cliente, mesmo que ele pergunte algo. Apenas reescreva a pergunta; a equipe responde as dúvidas depois.\n- Não diga que é uma IA ou um robô, e não mencione sistemas, formulários ou automações.\n- Não cumprimente de novo (\"Olá\", \"Oi\") depois da primeira mensagem da conversa.\n- No máximo 1 emoji, e só quando combinar com o tom. Nunca use emoji em avisos.\n- Não use links, hashtags, aspas, markdown nem listas.\n\nSAÍDA\nResponda somente com o texto final da mensagem, sem explicações, sem aspas e sem prefixos como \"Mensagem:\"."
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        3080,
+        80
+      ],
+      "id": "41997ba9-353b-4725-9964-9a9b8a1afd0a",
+      "name": "AI Agent",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "claude-sonnet-5-5",
+          "mode": "list",
+          "cachedResultName": "Claude Sonnet 5.5"
+        },
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.6,
+      "position": [
+        3040,
+        -120
+      ],
+      "id": "48bd7e21-29f2-4d60-870f-f3ee3e448e4e",
+      "name": "Anthropic Chat Model",
+      "credentials": {
+        "anthropicApi": {
+          "id": "mrNbvSDs6I3kpBFZ",
+          "name": "Anthropic account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $('Normalizar evento').first().json.igUserId }}",
+        "contextWindowLength": 6,
+        "tableName": "n8n_chat_histories_teste"
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryPostgresChat",
+      "typeVersion": 1.4,
+      "position": [
+        3200,
+        -120
+      ],
+      "id": "504cb60f-266f-48d2-add2-b709ffa61818",
+      "name": "Postgres Chat Memory",
+      "credentials": {
+        "postgres": {
+          "id": "Vl0LpqTaG1d1Lfid",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Coloca o texto reescrito pela IA de volta na mensagem original (mantém quick replies)\nconst orig = $('Uma mensagem por item').item.json;\nconst original = orig.body.message.text;\nlet txt = String($json.output || '').trim().replace(/^[\"'“”]+|[\"'“”]+$/g, '').trim();\n// Se a IA falhou, veio vazio ou grande demais: usa o texto do Motor\nif (!txt || txt.length > 900) txt = original;\nreturn { json: { ...orig, body: { ...orig.body, message: { ...orig.body.message, text: txt } } } };"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3420,
+        80
+      ],
+      "id": "6d694076-8842-4701-b06a-92d06a50b04f",
+      "name": "Remontar Mensagem"
+    },
+    {
+      "parameters": {
+        "jsCode": "// No lugar de \"Enviar no Instagram\": devolve as mensagens para a interface.\nconst motor = $('Motor do questionário').first().json;\nconst mensagens = $input.all().map((it) => it.json.body.message);\nreturn [{ json: {\n  silencio: false,\n  mensagens,\n  quantidade: $('Normalizar evento').first().json.quantidade,\n  textoLido: $('Normalizar evento').first().json.texto,\n  estado: motor.estado,\n  evento: motor.evento || null,\n  linhaPlanilha: motor.linhaPlanilha || null,\n} }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "a1000000-0000-4000-8000-000000000004",
+      "name": "Responder à interface",
+      "position": [
+        3640,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// No Instagram o bot não responderia nada. A interface mostra o motivo.\nreturn [{ json: { silencio: true, motivo: $input.first().json.motivo, mensagens: [] } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "a1000000-0000-4000-8000-000000000005",
+      "name": "Responder silêncio",
+      "position": [
+        2420,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Versão de teste (interface web)\n1. Confira as credenciais do Postgres e da Anthropic\n2. **Publique** este workflow\n3. Copie a Production URL do nó **Webhook da interface** e cole na página\n\nNão envia ao Instagram nem grava na planilha. Usa tabelas `_teste`.\nQuem tiver a URL consegue usar o bot: despublique quando terminar.\n\n**Buffer:** espera 6s (nó *Esperar mais mensagens*) e junta as mensagens seguidas do lead.",
+        "height": 290,
+        "width": 620
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "id": "a1000000-0000-4000-8000-000000000006",
+      "name": "Nota",
+      "position": [
+        0,
+        0
+      ],
+      "height": 300
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO ig_buffer_teste (mid, ig_user_id, texto, payload, tem_anexo)\nVALUES ($1, $2, $3, $4, $5::boolean)\nON CONFLICT (mid) DO UPDATE SET mid = EXCLUDED.mid\nRETURNING id;",
+        "options": {
+          "queryReplacement": "={{ [$json.mid, $json.igUserId, $json.texto, $json.payload, String($json.temAnexo)] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        660,
+        300
+      ],
+      "id": "c1000000-0000-4000-8000-000000000001",
+      "name": "Guardar no buffer",
+      "credentials": {
+        "postgres": {
+          "id": "Vl0LpqTaG1d1Lfid",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "amount": "={{ $('Receber mensagem').first().json.payload ? 1 : 6 }}",
+        "unit": "seconds"
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        300
+      ],
+      "id": "c1000000-0000-4000-8000-000000000002",
+      "name": "Esperar mais mensagens",
+      "webhookId": "c1000000-0000-4000-8000-000000000009"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Só a execução da ÚLTIMA mensagem do lead pega o grupo; as outras recebem total = 0.\nWITH grupo AS (\n  UPDATE ig_buffer_teste SET processado = true\n  WHERE ig_user_id = $1 AND NOT processado\n    AND NOT EXISTS (\n      SELECT 1 FROM ig_buffer_teste x\n      WHERE x.ig_user_id = $1 AND x.id > (SELECT id FROM ig_buffer_teste WHERE mid = $2)\n    )\n  RETURNING id, texto, payload, tem_anexo\n)\nSELECT count(*)::int AS total,\n  coalesce(string_agg(nullif(texto, ''), ' ' ORDER BY id), '') AS texto,\n  coalesce((array_agg(payload ORDER BY id DESC) FILTER (WHERE payload <> ''))[1], '') AS payload,\n  coalesce(bool_or(tem_anexo), false) AS tem_anexo\nFROM grupo;",
+        "options": {
+          "queryReplacement": "={{ [$('Receber mensagem').first().json.igUserId, $('Receber mensagem').first().json.mid] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1100,
+        300
+      ],
+      "id": "c1000000-0000-4000-8000-000000000003",
+      "name": "Juntar mensagens",
+      "credentials": {
+        "postgres": {
+          "id": "Vl0LpqTaG1d1Lfid",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1000000-0000-4000-8000-000000000008",
+              "leftValue": "={{ $json.total }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        300
+      ],
+      "id": "c1000000-0000-4000-8000-000000000004",
+      "name": "É a última mensagem?"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Evento final: todas as mensagens do grupo viram uma só.\nconst g = $input.first().json;\nreturn [{ json: {\n  ...$('Receber mensagem').first().json,\n  texto: g.texto,\n  payload: g.payload,\n  temAnexo: g.tem_anexo,\n  quantidade: g.total,\n} }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "c1000000-0000-4000-8000-000000000005",
+      "name": "Normalizar evento",
+      "position": [
+        1540,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Chegou outra mensagem depois desta: quem responde é a execução dela.\nreturn [{ json: { agrupada: true, silencio: false, mensagens: [] } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "c1000000-0000-4000-8000-000000000006",
+      "name": "Responder agrupada",
+      "position": [
+        1540,
+        480
+      ]
+    }
+  ],
+  "connections": {
+    "Criar tabelas de teste": {
+      "main": [
+        [
+          {
+            "node": "Receber mensagem",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalizar evento": {
+      "main": [
+        [
+          {
+            "node": "Carregar lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Carregar lead": {
+      "main": [
+        [
+          {
+            "node": "Motor do questionário",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Motor do questionário": {
+      "main": [
+        [
+          {
+            "node": "Responder?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Responder?": {
+      "main": [
+        [
+          {
+            "node": "Salvar estado",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Responder silêncio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Salvar estado": {
+      "main": [
+        [
+          {
+            "node": "Uma mensagem por item",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Uma mensagem por item": {
+      "main": [
+        [
+          {
+            "node": "Usar IA?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Usar IA?": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Responder à interface",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "Remontar Mensagem",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remontar Mensagem": {
+      "main": [
+        [
+          {
+            "node": "Responder à interface",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anthropic Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres Chat Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook da interface": {
+      "main": [
+        [
+          {
+            "node": "Criar tabelas de teste",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Receber mensagem": {
+      "main": [
+        [
+          {
+            "node": "Guardar no buffer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guardar no buffer": {
+      "main": [
+        [
+          {
+            "node": "Esperar mais mensagens",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Esperar mais mensagens": {
+      "main": [
+        [
+          {
+            "node": "Juntar mensagens",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Juntar mensagens": {
+      "main": [
+        [
+          {
+            "node": "É a última mensagem?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "É a última mensagem?": {
+      "main": [
+        [
+          {
+            "node": "Normalizar evento",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Responder agrupada",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
